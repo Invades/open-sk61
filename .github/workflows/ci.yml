@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, dev]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    name: Build NDS32 Firmware
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Arch pacman packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-pacman-nds32-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            arch-pacman-nds32-
+
+      - name: Install NDS32 toolchain
+        run: |
+          pacman -Syu --noconfirm --needed \
+            nds32le-elf-gcc \
+            nds32le-elf-binutils \
+            make
+
+      - name: Print toolchain version
+        run: nds32le-elf-gcc --version
+
+      - name: Build firmware targets
+        run: make -C firmware clean all
+
+      - name: Upload firmware outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-build
+          path: |
+            firmware/build/sk61_via.bin
+            firmware/via/sk61_wt59f164_via.json
+          retention-days: 14
+
+  tool:
+    name: Build C++ Tool (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Cache xmake build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.xmake
+            .xmake
+            build
+          key: ${{ runner.os }}-xmake-${{ hashFiles('xmake.lua', 'tool/**') }}
+          restore-keys: |
+            ${{ runner.os }}-xmake-
+
+      - name: Configure and build sk61-tool
+        if: matrix.os != 'macos-latest'
+        run: |
+          xmake f -m release -y
+          xmake -y
+
+      - name: Configure and build universal macOS sk61-tool
+        if: matrix.os == 'macos-latest'
+        run: |
+          xmake f -m release -a arm64 -y
+          xmake -y
+          xmake f -m release -a x86_64 -y
+          xmake -y
+          lipo -create \
+            build/macosx/arm64/release/sk61-tool \
+            build/macosx/x86_64/release/sk61-tool \
+            -output build/sk61-tool-macos-universal
+
+      - name: Upload Windows helper binary
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk61-tool-windows-x64
+          path: build/windows/x64/release/sk61-tool.exe
+          retention-days: 14
+
+      - name: Upload Linux helper binary
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk61-tool-linux-x64
+          path: build/linux/x86_64/release/sk61-tool
+          retention-days: 14
+
+      - name: Upload macOS universal helper binary
+        if: matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk61-tool-macos-universal
+          path: build/sk61-tool-macos-universal
+          retention-days: 14

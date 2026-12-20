@@ -1,0 +1,223 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: Build NDS32 Release Firmware
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Arch pacman packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/pacman/pkg
+          key: arch-pacman-nds32-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            arch-pacman-nds32-
+
+      - name: Install NDS32 toolchain
+        run: |
+          pacman -Syu --noconfirm --needed \
+            nds32le-elf-gcc \
+            nds32le-elf-binutils \
+            make
+
+      - name: Build firmware targets
+        run: make -C firmware clean all
+
+      - name: Upload compiled firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-build
+          path: |
+            firmware/build/sk61_via.bin
+            firmware/via/sk61_wt59f164_via.json
+          retention-days: 7
+
+  tool:
+    name: Build C++ Tool (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth 1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Cache xmake build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.xmake
+            .xmake
+            build
+          key: ${{ runner.os }}-xmake-${{ hashFiles('xmake.lua', 'tool/**') }}
+          restore-keys: |
+            ${{ runner.os }}-xmake-
+
+      - name: Configure and build sk61-tool
+        if: matrix.os != 'macos-latest'
+        run: |
+          xmake f -m release -y
+          xmake -y
+
+      - name: Configure and build universal macOS sk61-tool
+        if: matrix.os == 'macos-latest'
+        run: |
+          xmake f -m release -a arm64 -y
+          xmake -y
+          xmake f -m release -a x86_64 -y
+          xmake -y
+          lipo -create \
+            build/macosx/arm64/release/sk61-tool \
+            build/macosx/x86_64/release/sk61-tool \
+            -output build/sk61-tool-macos-universal
+
+      - name: Upload Windows helper binary
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk61-tool-windows-x64
+          path: build/windows/x64/release/sk61-tool.exe
+          retention-days: 7
+
+      - name: Upload Linux helper binary
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk61-tool-linux-x64
+          path: build/linux/x86_64/release/sk61-tool
+          retention-days: 7
+
+      - name: Upload macOS universal helper binary
+        if: matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk61-tool-macos-universal
+          path: build/sk61-tool-macos-universal
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [firmware, tool]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download compiled firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-build
+          path: firmware/
+
+      - name: Download Windows helper binary
+        uses: actions/download-artifact@v4
+        with:
+          name: sk61-tool-windows-x64
+          path: tool-win/
+
+      - name: Download Linux helper binary
+        uses: actions/download-artifact@v4
+        with:
+          name: sk61-tool-linux-x64
+          path: tool-linux/
+
+      - name: Download macOS universal helper binary
+        uses: actions/download-artifact@v4
+        with:
+          name: sk61-tool-macos-universal
+          path: tool-macos/
+
+      - name: Stage release artifacts and generate release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          cp firmware/build/sk61_via.bin dist/
+          cp firmware/via/sk61_wt59f164_via.json dist/
+          cp tool-win/sk61-tool.exe dist/sk61-tool-windows-x64.exe
+          cp tool-linux/sk61-tool dist/sk61-tool-linux-x64
+          cp tool-macos/sk61-tool-macos-universal dist/sk61-tool-macos-universal
+          chmod +x dist/sk61-tool-linux-x64 dist/sk61-tool-macos-universal
+
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          cat <<'EOF' > release_notes.tmpl.md
+          ## Firmware & VIA
+
+          Download **both** files below:
+
+          | File | Purpose |
+          | --- | --- |
+          | [`sk61_via.bin`](__BASE_URL__/sk61_via.bin) | Open-source VIA v12 firmware for the SKYLOONG SK61 RGB (WT59F164) |
+          | [`sk61_wt59f164_via.json`](__BASE_URL__/sk61_wt59f164_via.json) | VIA V3 keyboard definition to load in [usevia.app](https://usevia.app) |
+
+          ## Flashing Tool (`sk61-tool`)
+
+          Download the binary for your operating system:
+
+          | Platform | Architecture | Download |
+          | --- | --- | --- |
+          | Windows | x64 | [`sk61-tool-windows-x64.exe`](__BASE_URL__/sk61-tool-windows-x64.exe) |
+          | Linux | x64 | [`sk61-tool-linux-x64`](__BASE_URL__/sk61-tool-linux-x64) |
+          | macOS | Universal (Apple Silicon & Intel) | [`sk61-tool-macos-universal`](__BASE_URL__/sk61-tool-macos-universal) |
+
+          ## Quick Start
+
+          1. **Flash the firmware** (automatically enters bootloader mode, flashes, verifies, and reboots):
+             - **Windows:** `.\sk61-tool-windows-x64.exe flash sk61_via.bin`
+             - **Linux:** `chmod +x sk61-tool-linux-x64 && sudo ./sk61-tool-linux-x64 flash sk61_via.bin`
+             - **macOS:** `chmod +x sk61-tool-macos-universal && ./sk61-tool-macos-universal flash sk61_via.bin`
+          2. **Configure in VIA:**
+             - Open [usevia.app](https://usevia.app) in a Chromium-based browser.
+             - Enable **Settings → Show Design tab**.
+             - In **Design**, ensure **Use V2 definitions** is **OFF**, then load `sk61_wt59f164_via.json`.
+             - Authorize **SK61 Open VIA FW**.
+
+          > **Recovery:** Hold **Esc** while plugging in the keyboard to enter bootloader mode at any time (unplug and replug without holding **Esc** to exit).
+          EOF
+          sed "s|__BASE_URL__|${BASE_URL}|g" release_notes.tmpl.md > release_notes.md
+          cat release_notes.md
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "open-sk61 $TAG" --notes-file release_notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "open-sk61 $TAG" \
+              --notes-file release_notes.md
+          fi

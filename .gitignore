@@ -1,0 +1,17 @@
+# Firmware build outputs
+firmware/build/
+*.o
+*.elf
+*.bin
+*.lst
+*.map
+
+# xmake C++ build outputs
+.xmake/
+build/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
