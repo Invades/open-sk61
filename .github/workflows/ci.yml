@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main, master, dev]
+    paths:
+      - "firmware/**"
+      - "tool/**"
+      - "xmake.lua"
+      - ".github/workflows/ci.yml"
   pull_request:
+    paths:
+      - "firmware/**"
+      - "tool/**"
+      - "xmake.lua"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 jobs:
