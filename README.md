@@ -18,7 +18,7 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 - **Multi-layer unbrickable recovery**:
   - Never modifies factory CDBoot (`[0x0000, 0x2800)`) or the final configuration page (`[0xFC00, 0x10000)`)
   - Hardware watchdog + `BMIA` SRAM mailbox armed before `main()` and on every CPU exception
-  - Automatic fallback to CDBoot if USB fails to enumerate within 15 s
+  - Automatic fallback to CDBoot if USB fails to enumerate within 60 s
   - **Optical Bootmagic**: hold **Esc** while plugging in the keyboard to jump straight into CDBoot (`1EA7:0905`)
 - **Native C++20 helper (`sk61-tool`)**:
   - Automatically enters CDBoot from either Open VIA or stock firmware, flashes with CRC-16 + readback verification, and reboots back into the keyboard firmware

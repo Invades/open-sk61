@@ -7,10 +7,10 @@
 #include "spi_flash.h"
 #include "storage.h"
 
-/* Auto-recovery timeout: if USB fails to enumerate within 15 seconds
+/* Auto-recovery timeout: if USB fails to enumerate within 60 seconds
  * of power-up, automatically reboot straight back into factory CDBoot (1EA7:0905). */
 #ifndef USB_ENUM_GUARD_MS
-#define USB_ENUM_GUARD_MS 15000UL
+#define USB_ENUM_GUARD_MS 60000UL
 #endif
 
 void hw0_irq_handler(void) {
