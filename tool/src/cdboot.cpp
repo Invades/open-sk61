@@ -109,10 +109,12 @@ ModelRecord choose_model_record(
             "--model-id " + std::to_string(*requested) + " does not match the keyboard's model ID " +
             std::to_string(id) + ". Nothing was written; unplug and replug to leave the bootloader");
     }
-    if (!requested && id != kSupportedModelId) {
+    const bool supported =
+        std::find(kSupportedModelIds.begin(), kSupportedModelIds.end(), id) != kSupportedModelIds.end();
+    if (!requested && !supported) {
         throw ProtocolError(
-            "Unsupported model ID " + std::to_string(id) + " (expected " + std::to_string(kSupportedModelId) +
-            "): the board may be wired differently. Nothing was written; unplug and replug to leave the "
+            "Unsupported model ID " + std::to_string(id) +
+            ": the board may be wired differently. Nothing was written; unplug and replug to leave the "
             "bootloader. To flash anyway at your own risk, pass --model-id " + std::to_string(id));
     }
     return *stored;

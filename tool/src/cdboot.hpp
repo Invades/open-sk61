@@ -19,9 +19,12 @@ inline constexpr std::size_t kMaxAppSize  = kAppLimit - kAppEntry;  // 53,760 by
 inline constexpr std::uint32_t kAppMagic  = 0x42497631u;            // "1vIB" LE
 inline constexpr std::size_t kChunkMax    = 56;
 
-// The only board this firmware is written for: "SK61 RGB", stock firmware ID 0x90219022.
-// Other SK61 variants share the MCU and name but have a different model ID.
-inline constexpr std::uint32_t kSupportedModelId = 656801884u;
+// Boards known to match this firmware's wiring. Other SK61 variants share the MCU
+// and name but can use different pins and LED drivers.
+inline constexpr std::array<std::uint32_t, 2> kSupportedModelIds = {
+    656801884u,  // SK61 RGB, stock firmware ID 0x90219022
+    656801878u,  // SK61 RGB (also sold as Asceny 60%), stock firmware ID 0x90219021
+};
 
 inline constexpr std::uint16_t kCdbootVid   = 0x1EA7;
 inline constexpr std::uint16_t kCdbootPid   = 0x0905;
