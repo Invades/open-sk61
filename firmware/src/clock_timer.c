@@ -72,7 +72,7 @@ void timer0_init(void) {
     TIMER0->COUNT  = 0;
     TIMER0->PSCL   = 0;
     TIMER0->MAT0A  = 23999UL;
-    TIMER0->MOCTL  = 2UL;
+    TIMER0->MOCTL  = 1UL;               /* Reset on match; 2 stops the counter (~2.7 ms ticks) */
     TIMER0->INT_EN = 0x10UL;            /* MAT0A interrupt enable */
     TIMER0->IF_OF  = 0x10UL;            /* Clear pending flag */
     TIMER0->CTL    = (1UL << 7);        /* Reset counter */
@@ -85,8 +85,6 @@ void timer0_irq(void) {
     if (TIMER0->IF_OF & 0x10UL) {
         g_ticks_ms++;
         TIMER0->IF_OF = 0x10UL;
-        TIMER0->CTL   = (1UL << 0);
-        TIMER0->CTL  |= (1UL << 15);
     }
 }
 
