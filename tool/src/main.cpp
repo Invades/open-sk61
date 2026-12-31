@@ -54,6 +54,66 @@ std::vector<std::uint8_t> read_file_bytes(const std::string& path) {
     return buf;
 }
 
+// The one interface per keyboard that accepts commands (the others are keyboard/media).
+bool is_command_interface(const HidDeviceInfo& d) {
+    if (!d.inspection_error.empty()) return false;
+    if (d.vid == kOpenViaVid) return d.usage_page == kViaUsagePage && d.usage == kViaUsage;
+    return d.usage_page >= 0xFF00 && d.input_length == 65 && d.output_length == 65;
+}
+
+std::array<std::uint8_t, 64> cdboot_xfer(HidDevice& dev, const std::array<std::uint8_t, 64>& pkt, std::uint32_t timeout_ms) {
+    std::array<std::uint8_t, 65> tx{};
+    tx[0] = 0x00;
+    std::memcpy(&tx[1], pkt.data(), 64);
+    if (dev.write(tx.data(), tx.size(), timeout_ms) != 65) {
+        throw ProtocolError("Short 65-byte HID output report");
+    }
+    const auto rx = dev.read(65, timeout_ms);
+    if (rx.size() != 65 || rx[0] != 0) {
+        throw ProtocolError("Malformed 65-byte HID input report");
+    }
+    std::array<std::uint8_t, 64> out{};
+    std::memcpy(out.data(), &rx[1], 64);
+    return out;
+}
+
+// Works in both CDBoot and the stock firmware. Empty if there is no valid record;
+// transport errors still throw.
+std::optional<ModelRecord> read_model_record(HidDevice& dev, std::uint32_t timeout_ms) {
+    try {
+        const auto reply = parse_cdboot_reply(cdboot_xfer(dev, make_packet(1, 8), timeout_ms), 1, 8);
+        ModelRecord rec{};
+        std::memcpy(rec.data(), reply.data(), rec.size());
+        if (model_record_valid(rec)) return rec;
+    } catch (const RejectedError&) {
+        // Treated the same as a blank record
+    }
+    return std::nullopt;
+}
+
+// Continues a JSON object. A keyboard that cannot be queried never fails the command.
+void print_model_fields(const HidDeviceInfo& d, const std::string& indent, std::uint32_t timeout_ms) {
+    const std::string sep = ",\n" + indent;
+    std::string error = d.vid == kOpenViaVid
+        ? "Not reported (firmware older than v1.1.0, or no valid record)"
+        : "No valid model record";
+    try {
+        auto dev = open_hid_rw(d.path);
+        const auto rec = d.vid == kOpenViaVid ? via_read_model_record(*dev, timeout_ms)
+                                              : read_model_record(*dev, timeout_ms);
+        if (rec) {
+            const std::uint32_t id = read_le32(rec->data());
+            std::cout << sep << "\"model_id\": " << id
+                      << sep << "\"model_supported\": " << (model_supported(id) ? "true" : "false");
+            return;
+        }
+    } catch (const std::exception& exc) {
+        error = exc.what();
+    }
+    std::cout << sep << "\"model_id\": null"
+              << sep << "\"model_id_error\": \"" << json_escape(error) << "\"";
+}
+
 void print_hid_list(const char* name, const std::vector<HidDeviceInfo>& devs, bool trailing_comma) {
     std::cout << "  \"" << name << "\": [";
     for (std::size_t i = 0; i < devs.size(); ++i) {
@@ -77,7 +137,9 @@ void print_hid_list(const char* name, const std::vector<HidDeviceInfo>& devs, bo
             std::cout << ",\n      \"input_length\": " << d.input_length
                       << ",\n      \"output_length\": " << d.output_length
                       << ",\n      \"manufacturer\": \"" << json_escape(d.manufacturer) << "\""
-                      << ",\n      \"product\": \"" << json_escape(d.product) << "\"\n";
+                      << ",\n      \"product\": \"" << json_escape(d.product) << "\"";
+            if (is_command_interface(d)) print_model_fields(d, "      ", 1000);
+            std::cout << "\n";
         }
         std::cout << "    }";
     }
@@ -87,9 +149,7 @@ void print_hid_list(const char* name, const std::vector<HidDeviceInfo>& devs, bo
 HidDeviceInfo find_vendor_hid(std::uint16_t vid, std::uint16_t pid, const std::string& explicit_path) {
     std::vector<HidDeviceInfo> matches;
     for (const auto& d : enumerate_hid(vid, pid)) {
-        if (d.inspection_error.empty() && d.usage_page >= 0xFF00 && d.input_length == 65 && d.output_length == 65) {
-            matches.push_back(d);
-        }
+        if (is_command_interface(d)) matches.push_back(d);
     }
     if (!explicit_path.empty()) {
         const std::string want = to_lower(explicit_path);
@@ -106,35 +166,6 @@ HidDeviceInfo find_vendor_hid(std::uint16_t vid, std::uint16_t pid, const std::s
         throw ProtocolError(msg);
     }
     return matches[0];
-}
-
-std::array<std::uint8_t, 64> cdboot_xfer(HidDevice& dev, const std::array<std::uint8_t, 64>& pkt, std::uint32_t timeout_ms) {
-    std::array<std::uint8_t, 65> tx{};
-    tx[0] = 0x00;
-    std::memcpy(&tx[1], pkt.data(), 64);
-    if (dev.write(tx.data(), tx.size(), timeout_ms) != 65) {
-        throw ProtocolError("Short 65-byte HID output report");
-    }
-    const auto rx = dev.read(65, timeout_ms);
-    if (rx.size() != 65 || rx[0] != 0) {
-        throw ProtocolError("Malformed 65-byte HID input report");
-    }
-    std::array<std::uint8_t, 64> out{};
-    std::memcpy(out.data(), &rx[1], 64);
-    return out;
-}
-
-// Empty if CDBoot has no valid record; transport errors still throw.
-std::optional<ModelRecord> read_model_record(HidDevice& dev, std::uint32_t timeout_ms) {
-    try {
-        const auto reply = parse_cdboot_reply(cdboot_xfer(dev, make_packet(1, 8), timeout_ms), 1, 8);
-        ModelRecord rec{};
-        std::memcpy(rec.data(), reply.data(), rec.size());
-        if (model_record_valid(rec)) return rec;
-    } catch (const RejectedError&) {
-        // Treated the same as a blank record
-    }
-    return std::nullopt;
 }
 
 std::uint32_t parse_model_id(const std::string& s) {
@@ -235,13 +266,35 @@ int main(int argc, char** argv) {
                     timeout_ms = static_cast<std::uint32_t>(std::stoul(argv[++i]));
                 }
             }
+            const auto find_command_interface = [](std::uint16_t vid, std::uint16_t pid) -> std::optional<HidDeviceInfo> {
+                for (const auto& d : enumerate_hid(vid, pid)) {
+                    if (is_command_interface(d)) return d;
+                }
+                return std::nullopt;
+            };
+            const auto via = find_command_interface(kOpenViaVid, kOpenViaPid);
+            if (!via) {
+                const auto cdboot = find_command_interface(kCdbootVid, kCdbootPid);
+                const auto dev = cdboot ? cdboot : find_command_interface(kCdbootVid, kStockAppPid);
+                if (!dev) throw std::runtime_error("No keyboard found (open-sk61, stock firmware or bootloader)");
+                std::cout << "{\n"
+                          << "  \"mode\": \"" << (cdboot ? "bootloader" : "stock") << "\",\n"
+                          << "  \"path\": \"" << json_escape(dev->path) << "\"";
+                print_model_fields(*dev, "  ", timeout_ms);
+                std::cout << "\n}\n";
+                return 0;
+            }
+
             const auto r = via_get_info(timeout_ms);
             std::cout << "{\n"
+                      << "  \"mode\": \"open-sk61\",\n"
                       << "  \"via_path\": \"" << json_escape(r.via_path) << "\",\n"
                       << "  \"protocol_version\": " << r.protocol_version << ",\n"
                       << "  \"uptime_ms\": " << r.uptime_ms << ",\n"
                       << "  \"firmware_version_hex\": \"" << hex_encode(r.firmware_version.data(), 4) << "\",\n"
-                      << "  \"layer_count\": " << static_cast<int>(r.layer_count) << "\n}\n";
+                      << "  \"layer_count\": " << static_cast<int>(r.layer_count);
+            print_model_fields(*via, "  ", timeout_ms);
+            std::cout << "\n}\n";
             return 0;
         }
 

@@ -91,6 +91,10 @@ bool model_record_valid(const ModelRecord& record) {
     return id != 0u && id != 0xFFFFFFFFu && crc16(record.data(), 6) == read_le16(&record[6]);
 }
 
+bool model_supported(std::uint32_t model_id) {
+    return std::find(kSupportedModelIds.begin(), kSupportedModelIds.end(), model_id) != kSupportedModelIds.end();
+}
+
 ModelRecord choose_model_record(
     const std::optional<ModelRecord>& stored,
     std::optional<std::uint32_t> requested) {
@@ -109,9 +113,7 @@ ModelRecord choose_model_record(
             "--model-id " + std::to_string(*requested) + " does not match the keyboard's model ID " +
             std::to_string(id) + ". Nothing was written; unplug and replug to leave the bootloader");
     }
-    const bool supported =
-        std::find(kSupportedModelIds.begin(), kSupportedModelIds.end(), id) != kSupportedModelIds.end();
-    if (!requested && !supported) {
+    if (!requested && !model_supported(id)) {
         throw ProtocolError(
             "Unsupported model ID " + std::to_string(id) +
             ": the board may be wired differently. Nothing was written; unplug and replug to leave the "

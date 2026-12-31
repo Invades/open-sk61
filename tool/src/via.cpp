@@ -1,5 +1,4 @@
 #include "via.hpp"
-#include "cdboot.hpp"
 
 #include <cstring>
 #include <stdexcept>
@@ -60,6 +59,15 @@ ViaInfo via_get_info(std::uint32_t timeout_ms) {
     std::memcpy(res.firmware_version.data(), &fwver[2], 4);
     res.layer_count = layers[1];
     return res;
+}
+
+std::optional<ModelRecord> via_read_model_record(HidDevice& dev, std::uint32_t timeout_ms) {
+    const auto reply = via_exchange(dev, {0x02, 0x80}, timeout_ms);  // VIA_VALUE_MODEL_RECORD
+    if (reply[0] != 0x02 || reply[1] != 0x80) return std::nullopt;
+    ModelRecord rec{};
+    std::memcpy(rec.data(), &reply[2], rec.size());
+    if (!model_record_valid(rec)) return std::nullopt;
+    return rec;
 }
 
 void via_jump_bootloader(std::uint32_t timeout_ms) {

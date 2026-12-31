@@ -1,9 +1,11 @@
 #pragma once
 
+#include "cdboot.hpp"
 #include "hid.hpp"
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,8 @@ struct ViaInfo {
 std::string find_via_path();
 std::array<std::uint8_t, 32> via_exchange(HidDevice& dev, const std::vector<std::uint8_t>& payload, std::uint32_t timeout_ms = 2000);
 ViaInfo via_get_info(std::uint32_t timeout_ms = 2000);
+// Empty if the firmware predates this query or the keyboard has no valid record.
+std::optional<ModelRecord> via_read_model_record(HidDevice& dev, std::uint32_t timeout_ms = 2000);
 void via_jump_bootloader(std::uint32_t timeout_ms = 2000);
 
 }  // namespace sk61

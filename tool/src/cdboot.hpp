@@ -72,6 +72,7 @@ std::array<std::uint8_t, kFinalSize> default_final_record();
 
 ModelRecord make_model_record(std::uint32_t model_id);
 bool model_record_valid(const ModelRecord& record);
+bool model_supported(std::uint32_t model_id);
 
 // Picks the record to write back after the header erase. A valid stored record is
 // always kept as is; `requested` only confirms an unsupported ID or replaces a

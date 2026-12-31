@@ -30,6 +30,12 @@ enum {
     VIA_ID_UNHANDLED                  = 0xFF,
 };
 
+/* open-sk61 extension to GET_KEYBOARD_VALUE: the 8-byte model record that CDBoot keeps
+ * in the app header page. */
+#define VIA_VALUE_MODEL_RECORD 0x80
+#define MODEL_RECORD_ADDR      0x2900UL
+#define MODEL_RECORD_SIZE      8U
+
 /* Custom VIA channels:
  *   Channel 3 (qmk_rgb_matrix): 1=brightness, 2=effect, 3=speed, 4=color(H,S), 5=caps_color(H,S)
  *   Channel 4 (Tap-Hold):       1=tapping_term_ms (u16 big-endian)
@@ -71,6 +77,13 @@ void via_process_packet(uint8_t data[RAW_EPSIZE]) {
                 case 0x04: /* id_firmware_version */
                     data[2] = 0; data[3] = 0; data[4] = 2; data[5] = 0;
                     break;
+                case VIA_VALUE_MODEL_RECORD: {
+                    const volatile uint8_t *rec = (const volatile uint8_t *)MODEL_RECORD_ADDR;
+                    for (uint8_t i = 0; i < MODEL_RECORD_SIZE; i++) {
+                        data[2 + i] = rec[i];
+                    }
+                    break;
+                }
                 default:
                     data[0] = VIA_ID_UNHANDLED;
                     break;

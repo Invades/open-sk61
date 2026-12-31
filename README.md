@@ -48,10 +48,10 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 # Flash (auto-enters CDBoot from Open VIA or Stock FW, flashes, verifies, and reboots)
 ./sk61-tool flash sk61_via.bin
 
-# List connected Open VIA (1209:6159), CDBoot (1EA7:0905), and Stock (1EA7:0907) devices
+# List connected Open VIA (1209:6159), CDBoot (1EA7:0905), and Stock (1EA7:0907) devices with their model ID
 ./sk61-tool list
 
-# Show VIA firmware info (protocol version, firmware version, uptime, layer count)
+# Show keyboard info (mode and model ID, plus protocol version, firmware version, uptime and layer count on Open VIA)
 ./sk61-tool info
 
 # Manually jump into CDBoot bootloader mode (can also be done by holding Esc while plugging in, resets by unplugging and replugging in)
