@@ -86,6 +86,8 @@ std::array<std::uint8_t, kHeaderSize> build_header(
     const std::array<std::uint8_t, kHeaderSize>& tmpl = default_header_template());
 
 HeaderCheck verify_header(const std::uint8_t* header, std::size_t len);
+// A valid header that was not written by build_header() with the default template.
+bool is_stock_header(const std::uint8_t* header, std::size_t len);
 
 std::array<std::uint8_t, 64> make_packet(
     std::uint8_t cmd,

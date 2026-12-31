@@ -22,6 +22,7 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
   - **Optical Bootmagic**: hold **Esc** while plugging in the keyboard to jump straight into CDBoot (`1EA7:0905`)
 - **Native C++20 helper (`sk61-tool`)**:
   - Automatically enters CDBoot from either Open VIA or stock firmware, flashes with CRC-16 + readback verification, and reboots back into the keyboard firmware
+  - Backs up the stock firmware over USB and restores it later
 
 ## Hardware Support
 
@@ -45,8 +46,17 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 ## Flashing with `sk61-tool` (Windows, Linux, macOS)
 
 ```bash
-# Flash (auto-enters CDBoot from Open VIA or Stock FW, flashes, verifies, and reboots)
+# Back up the stock firmware (do this before the first flash, then unplug and replug the keyboard)
+./sk61-tool dump stock.bin
+
+# Flash from stock (erases the stock firmware)
+./sk61-tool flash sk61_via.bin --erase-stock
+
+# Update Open VIA (auto-enters CDBoot, flashes, verifies, and reboots)
 ./sk61-tool flash sk61_via.bin
+
+# Go back to the stock firmware
+./sk61-tool restore stock.bin
 
 # List connected Open VIA (1209:6159), CDBoot (1EA7:0905), and Stock (1EA7:0907) devices with their model ID
 ./sk61-tool list
@@ -61,6 +71,21 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 On Linux, run as root (e.g. with `sudo`).
 
 `flash` keeps the keyboard's model ID and refuses any model other than `656801884` and `656801878`, since other SK61 variants may be wired differently. To flash one anyway at your own risk, or to restore the ID after an interrupted flash, pass the keyboard's own ID with `--model-id <id>`.
+
+### Backing up the stock firmware
+
+There is no public copy of the stock firmware, so **back it up before the first flash**. Once Open VIA is installed, the original is gone. `flash` refuses to replace stock firmware unless you pass `--erase-stock`.
+
+`dump` only reads: it switches the keyboard to the chip's built-in ISP mode (`040B:6821`), reads the whole flash twice, and saves it only if both reads match and the firmware checksum is valid. Unplug and replug the keyboard afterwards. Saved stock settings (keymaps, macros, lighting) live on a separate chip and are not included.
+
+On Windows, ISP mode needs a driver the first time. Run `dump` once, then in **Device Manager**:
+
+1. Right-click the new unknown USB device. In **Properties → Details → Hardware Ids** it must say `USB\VID_040B&PID_6821`.
+2. Choose **Update driver → Browse my computer for drivers → Let me pick from a list**.
+3. Select **Universal Serial Bus devices → WinUsb Device**, and accept the warning.
+4. Run `dump` again.
+
+Keep the file private and somewhere safe: it contains the manufacturer's firmware.
 
 ## Building from Source
 

@@ -1,5 +1,7 @@
 #include "cdboot.hpp"
 #include "hid.hpp"
+#include "isp.hpp"
+#include "stock.hpp"
 #include "via.hpp"
 
 #include <algorithm>
@@ -7,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -61,6 +64,13 @@ bool is_command_interface(const HidDeviceInfo& d) {
     return d.usage_page >= 0xFF00 && d.input_length == 65 && d.output_length == 65;
 }
 
+std::optional<HidDeviceInfo> find_command_interface(std::uint16_t vid, std::uint16_t pid) {
+    for (const auto& d : enumerate_hid(vid, pid)) {
+        if (is_command_interface(d)) return d;
+    }
+    return std::nullopt;
+}
+
 std::array<std::uint8_t, 64> cdboot_xfer(HidDevice& dev, const std::array<std::uint8_t, 64>& pkt, std::uint32_t timeout_ms) {
     std::array<std::uint8_t, 65> tx{};
     tx[0] = 0x00;
@@ -75,6 +85,14 @@ std::array<std::uint8_t, 64> cdboot_xfer(HidDevice& dev, const std::array<std::u
     std::array<std::uint8_t, 64> out{};
     std::memcpy(out.data(), &rx[1], 64);
     return out;
+}
+
+// Mode switch (cmd 0x03): 1 = application, 2 = CDBoot, 3 = mask-ROM ISP. No reply.
+void send_mode_switch(HidDevice& dev, std::uint8_t mode, std::uint32_t timeout_ms) {
+    std::array<std::uint8_t, 65> tx{};
+    const auto pkt = make_packet(3, mode);
+    std::memcpy(&tx[1], pkt.data(), 64);
+    dev.write(tx.data(), tx.size(), timeout_ms);
 }
 
 // Works in both CDBoot and the stock firmware. Empty if there is no valid record;
@@ -168,6 +186,16 @@ HidDeviceInfo find_vendor_hid(std::uint16_t vid, std::uint16_t pid, const std::s
     return matches[0];
 }
 
+// False if there is no valid application, e.g. after an interrupted flash.
+bool cdboot_has_stock_app(HidDevice& dev, std::uint32_t timeout_ms) {
+    try {
+        const auto header = parse_cdboot_reply(cdboot_xfer(dev, make_packet(1, 5), timeout_ms), 1, 5);
+        return is_stock_header(header.data(), kHeaderSize);
+    } catch (const RejectedError&) {
+        return false;
+    }
+}
+
 std::uint32_t parse_model_id(const std::string& s) {
     const bool hex = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
     const std::string digits = hex ? s.substr(2) : s;
@@ -205,15 +233,14 @@ std::string trigger_bootloader(std::uint32_t timeout_ms) {
 
     const auto stock = find_vendor_hid(kCdbootVid, kStockAppPid, "");
     auto dev = open_hid_rw(stock.path);
-    std::array<std::uint8_t, 65> tx{};
-    tx[0] = 0x00;
-    const auto pkt = make_packet(3, 2);
-    std::memcpy(&tx[1], pkt.data(), 64);
-    dev->write(tx.data(), tx.size(), timeout_ms);
+    send_mode_switch(*dev, 2, timeout_ms);
     return "stock_cdboot_switch";
 }
 
 void ensure_cdboot_ready(std::uint32_t timeout_ms) {
+    if (isp_state() != IspState::absent) {
+        throw std::runtime_error("Keyboard is in ISP mode. Unplug and replug it, then try again");
+    }
     const std::string action = trigger_bootloader(timeout_ms);
     if (action == "already_in_cdboot") return;
 
@@ -226,6 +253,152 @@ void ensure_cdboot_ready(std::uint32_t timeout_ms) {
     throw ProtocolError("Timed out waiting for CDBoot (1EA7:0905) after bootloader jump");
 }
 
+struct CdbootSession {
+    HidDeviceInfo info;
+    std::unique_ptr<HidDevice> dev;
+};
+
+CdbootSession open_cdboot(const std::string& device_path, std::uint32_t timeout_ms) {
+    if (device_path.empty()) {
+        ensure_cdboot_ready(timeout_ms);
+    }
+    CdbootSession s;
+    s.info = find_vendor_hid(kCdbootVid, kCdbootPid, device_path);
+    s.dev = open_hid_rw(s.info.path);
+    const auto attrs = s.dev->inspect();
+    if (attrs.vid != kCdbootVid || attrs.pid != kCdbootPid || attrs.input_length != 65 || attrs.output_length != 65) {
+        throw ProtocolError("Opened handle does not match CDBoot (1EA7:0905) 65-byte vendor HID");
+    }
+    return s;
+}
+
+// Erases the application, writes the new one with its records, verifies and reboots.
+void write_firmware(
+    CdbootSession& s,
+    const std::vector<std::uint8_t>& payload,
+    const ModelRecord& model,
+    const std::array<std::uint8_t, kHeaderSize>& hdr,
+    const std::array<std::uint8_t, kFinalSize>& final_record,
+    bool reboot_app,
+    std::uint32_t timeout_ms) {
+    const std::uint32_t model_id = read_le32(model.data());
+    std::cerr << "Model ID: " << model_id << " (keep this in case flashing is interrupted)\n";
+    const auto packets = build_update_sequence(payload, model, &hdr, final_record);
+
+    const std::size_t total = packets.size();
+    for (std::size_t i = 0; i < total; ++i) {
+        const auto reply = cdboot_xfer(*s.dev, packets[i].data, timeout_ms);
+        parse_cdboot_reply(reply, packets[i].data[0], packets[i].data[1]);
+        if (i == 0 || i + 1 == total || ((i + 1) % 50 == 0)) {
+            std::cerr << "[" << (i + 1) << "/" << total << "] " << packets[i].label << "\n";
+        }
+    }
+
+    const auto hdr_rb = parse_cdboot_reply(cdboot_xfer(*s.dev, make_packet(1, 5), timeout_ms), 1, 5);
+    const auto fin_rb = parse_cdboot_reply(cdboot_xfer(*s.dev, make_packet(1, 6), timeout_ms), 1, 6);
+    const auto mod_rb = parse_cdboot_reply(cdboot_xfer(*s.dev, make_packet(1, 8), timeout_ms), 1, 8);
+    s.dev.reset();
+    if (!std::equal(hdr.begin(), hdr.end(), hdr_rb.begin())) {
+        throw ProtocolError("Header readback mismatch. Do not unplug the keyboard; run the command again");
+    }
+    if (!std::equal(model.begin(), model.end(), mod_rb.begin())) {
+        throw ProtocolError("Model record readback mismatch: expected model ID " + std::to_string(model_id));
+    }
+
+    char pcrc[16], hcrc[16];
+    std::snprintf(pcrc, sizeof(pcrc), "0x%04X", static_cast<unsigned>(read_le32(&hdr[16])));
+    std::snprintf(hcrc, sizeof(hcrc), "0x%04X", static_cast<unsigned>(read_le32(&hdr[4])));
+    std::cout << "{\n"
+              << "  \"device\": \"" << json_escape(s.info.path) << "\",\n"
+              << "  \"model_id\": " << model_id << ",\n"
+              << "  \"payload_bytes\": " << payload.size() << ",\n"
+              << "  \"payload_crc16\": \"" << pcrc << "\",\n"
+              << "  \"header_crc16\": \"" << hcrc << "\",\n"
+              << "  \"packets_sent\": " << total << ",\n"
+              << "  \"readback_header_hex\": \"" << hex_encode(hdr_rb.data(), 32) << "\",\n"
+              << "  \"readback_final_hex\": \"" << hex_encode(fin_rb.data(), 8) << "\",\n"
+              << "  \"readback_model_hex\": \"" << hex_encode(mod_rb.data(), 8) << "\"";
+
+    if (reboot_app) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        auto rdev = open_hid_rw(s.info.path);
+        send_mode_switch(*rdev, 1, timeout_ms);
+    }
+    std::cout << ",\n  \"reboot_sent\": " << (reboot_app ? "true" : "false") << "\n}\n";
+}
+
+constexpr const char* kEraseStockError =
+    "This keyboard still has its stock firmware, and flashing erases it for good. Back it up first with "
+    "\"sk61-tool dump stock.bin\", then flash again with --erase-stock";
+
+constexpr const char* kNoDriverError =
+    "The keyboard is in ISP mode, but Windows has no driver for it. In Device Manager, right-click the new "
+    "unknown USB device (hardware ID USB\\VID_040B&PID_6821) > Update driver > Browse my computer > Let me "
+    "pick > Universal Serial Bus devices > WinUsb Device. Then run this command again. Nothing was changed "
+    "on the keyboard; unplug and replug it to go back to normal";
+
+int dump_stock(const std::string& out_path, std::uint32_t timeout_ms) {
+    if (std::filesystem::exists(out_path)) {
+        throw std::runtime_error("File already exists, not overwriting it: " + out_path);
+    }
+
+    std::optional<ModelRecord> live_model;
+    if (isp_state() == IspState::absent) {
+        if (find_command_interface(kOpenViaVid, kOpenViaPid)) {
+            throw std::runtime_error("This keyboard already runs open-sk61, so its stock firmware is gone");
+        }
+        auto info = find_command_interface(kCdbootVid, kStockAppPid);
+        if (!info) info = find_command_interface(kCdbootVid, kCdbootPid);
+        if (!info) throw std::runtime_error("No keyboard found (stock firmware or bootloader)");
+        auto dev = open_hid_rw(info->path);
+        live_model = read_model_record(*dev, timeout_ms);
+        std::cerr << "Entering ISP mode...\n";
+        send_mode_switch(*dev, 3, timeout_ms);
+    }
+
+    // Windows reports the device before its driver is bound, so keep waiting on no_driver too.
+    IspState state = isp_state();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (state != IspState::ready && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        state = isp_state();
+    }
+    if (state == IspState::no_driver) throw std::runtime_error(kNoDriverError);
+    if (state == IspState::absent) throw ProtocolError("Timed out waiting for ISP mode (040B:6821)");
+
+    std::vector<std::uint8_t> flash;
+    {
+        auto isp = open_isp();
+        std::cerr << "Reading flash (1/2)...\n";
+        flash = read_main_flash(*isp, timeout_ms);
+        std::cerr << "Reading flash (2/2)...\n";
+        if (read_main_flash(*isp, timeout_ms) != flash) {
+            throw ProtocolError("The two reads differ. Unplug and replug the keyboard, then try again");
+        }
+    }
+    const auto img = parse_stock_dump(flash);
+    if (live_model && *live_model != img.model) {
+        throw ProtocolError("The dump's model ID does not match the keyboard's");
+    }
+
+    std::ofstream out(out_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(flash.data()), static_cast<std::streamsize>(flash.size()));
+    out.close();
+    if (!out) throw std::runtime_error("Failed to write file: " + out_path);
+
+    char pcrc[16];
+    std::snprintf(pcrc, sizeof(pcrc), "0x%04X", static_cast<unsigned>(crc16(img.payload)));
+    std::cout << "{\n"
+              << "  \"file\": \"" << json_escape(out_path) << "\",\n"
+              << "  \"bytes\": " << flash.size() << ",\n"
+              << "  \"model_id\": " << read_le32(img.model.data()) << ",\n"
+              << "  \"payload_bytes\": " << img.payload.size() << ",\n"
+              << "  \"payload_crc16\": \"" << pcrc << "\",\n"
+              << "  \"verified\": true\n}\n";
+    std::cerr << "Backup saved. Unplug and replug the keyboard to go back to normal.\n";
+    return 0;
+}
+
 void print_usage() {
     std::cerr
         << "open-sk61 helper tool (CDBoot flasher & VIA utility)\n\n"
@@ -233,7 +406,9 @@ void print_usage() {
         << "  sk61-tool list\n"
         << "  sk61-tool info [--timeout-ms <ms>]\n"
         << "  sk61-tool bootloader [--timeout-ms <ms>]\n"
-        << "  sk61-tool flash <sk61_via.bin> [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n";
+        << "  sk61-tool dump <stock.bin> [--timeout-ms <ms>]\n"
+        << "  sk61-tool flash <sk61_via.bin> [--erase-stock] [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n"
+        << "  sk61-tool restore <stock.bin> [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n";
 }
 
 }  // namespace
@@ -266,17 +441,15 @@ int main(int argc, char** argv) {
                     timeout_ms = static_cast<std::uint32_t>(std::stoul(argv[++i]));
                 }
             }
-            const auto find_command_interface = [](std::uint16_t vid, std::uint16_t pid) -> std::optional<HidDeviceInfo> {
-                for (const auto& d : enumerate_hid(vid, pid)) {
-                    if (is_command_interface(d)) return d;
-                }
-                return std::nullopt;
-            };
             const auto via = find_command_interface(kOpenViaVid, kOpenViaPid);
             if (!via) {
                 const auto cdboot = find_command_interface(kCdbootVid, kCdbootPid);
                 const auto dev = cdboot ? cdboot : find_command_interface(kCdbootVid, kStockAppPid);
-                if (!dev) throw std::runtime_error("No keyboard found (open-sk61, stock firmware or bootloader)");
+                if (!dev) {
+                    throw std::runtime_error(isp_state() == IspState::absent
+                        ? "No keyboard found (open-sk61, stock firmware or bootloader)"
+                        : "Keyboard is in ISP mode. Unplug and replug it to go back to normal");
+                }
                 std::cout << "{\n"
                           << "  \"mode\": \"" << (cdboot ? "bootloader" : "stock") << "\",\n"
                           << "  \"path\": \"" << json_escape(dev->path) << "\"";
@@ -310,91 +483,63 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        if (cmd == "flash") {
-            if (argc < 3) throw std::runtime_error("flash requires <sk61_via.bin>");
+        if (cmd == "dump") {
+            if (argc < 3) throw std::runtime_error("dump requires <stock.bin>");
+            std::uint32_t timeout_ms = 2000;
+            for (int i = 3; i < argc; ++i) {
+                const std::string a = argv[i];
+                if (a == "--timeout-ms" && i + 1 < argc) timeout_ms = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+                else throw std::runtime_error("Unknown option: " + a);
+            }
+            return dump_stock(argv[2], timeout_ms);
+        }
+
+        if (cmd == "flash" || cmd == "restore") {
+            const bool restore = cmd == "restore";
+            if (argc < 3) throw std::runtime_error(restore ? "restore requires <stock.bin>" : "flash requires <sk61_via.bin>");
             const std::string bin_path = argv[2];
             std::string device_path;
             std::optional<std::uint32_t> requested_model;
+            bool erase_stock = false;
             bool reboot_app = true;
             std::uint32_t timeout_ms = 4000;
             for (int i = 3; i < argc; ++i) {
                 const std::string a = argv[i];
                 if (a == "--no-reboot") reboot_app = false;
+                else if (a == "--erase-stock" && !restore) erase_stock = true;
                 else if (a == "--device" && i + 1 < argc) device_path = argv[++i];
                 else if (a == "--model-id" && i + 1 < argc) requested_model = parse_model_id(argv[++i]);
                 else if (a == "--timeout-ms" && i + 1 < argc) timeout_ms = static_cast<std::uint32_t>(std::stoul(argv[++i]));
                 else throw std::runtime_error("Unknown option: " + a);
             }
 
-            const auto payload = read_file_bytes(bin_path);
-            const auto hdr = build_header(payload);
-
-            if (device_path.empty()) {
-                ensure_cdboot_ready(timeout_ms);
-            }
-
-            const auto dev_info = find_vendor_hid(kCdbootVid, kCdbootPid, device_path);
-            auto dev = open_hid_rw(dev_info.path);
-            const auto attrs = dev->inspect();
-            if (attrs.vid != kCdbootVid || attrs.pid != kCdbootPid || attrs.input_length != 65 || attrs.output_length != 65) {
-                throw ProtocolError("Opened handle does not match CDBoot (1EA7:0905) 65-byte vendor HID");
-            }
-
-            // The header erase may take the model record with it, so read it first and write it back.
-            const auto model = choose_model_record(read_model_record(*dev, timeout_ms), requested_model);
-            const std::uint32_t model_id = read_le32(model.data());
-            std::cerr << "Model ID: " << model_id << " (keep this in case flashing is interrupted)\n";
-            const auto packets = build_update_sequence(payload, model, &hdr);
-
-            const std::size_t total = packets.size();
-            for (std::size_t i = 0; i < total; ++i) {
-                const auto reply = cdboot_xfer(*dev, packets[i].data, timeout_ms);
-                parse_cdboot_reply(reply, packets[i].data[0], packets[i].data[1]);
-                if (i == 0 || i + 1 == total || ((i + 1) % 50 == 0)) {
-                    std::cerr << "[" << (i + 1) << "/" << total << "] " << packets[i].label << "\n";
+            const auto file = read_file_bytes(bin_path);
+            if (restore) {
+                const auto img = parse_stock_dump(file);
+                auto s = open_cdboot(device_path, timeout_ms);
+                const std::uint32_t id = read_le32(img.model.data());
+                const auto stored = read_model_record(*s.dev, timeout_ms);
+                if (stored && *stored != img.model && requested_model != id) {
+                    throw ProtocolError(
+                        "This dump is from model " + std::to_string(id) + ", but the keyboard is model " +
+                        std::to_string(read_le32(stored->data())) +
+                        ". Nothing was written; unplug and replug to leave the bootloader");
                 }
+                write_firmware(s, img.payload, img.model, img.header, img.final_record, reboot_app, timeout_ms);
+                return 0;
             }
 
-            const auto hdr_rb = parse_cdboot_reply(cdboot_xfer(*dev, make_packet(1, 5), timeout_ms), 1, 5);
-            const auto fin_rb = parse_cdboot_reply(cdboot_xfer(*dev, make_packet(1, 6), timeout_ms), 1, 6);
-            const auto mod_rb = parse_cdboot_reply(cdboot_xfer(*dev, make_packet(1, 8), timeout_ms), 1, 8);
-            dev.reset();
-            if (!std::equal(model.begin(), model.end(), mod_rb.begin())) {
-                throw ProtocolError("Model record readback mismatch: expected model ID " + std::to_string(model_id));
+            const auto hdr = build_header(file);
+            if (!erase_stock && find_command_interface(kCdbootVid, kStockAppPid)) {
+                throw std::runtime_error(kEraseStockError);
             }
-
-            char pcrc[16], hcrc[16];
-            std::snprintf(pcrc, sizeof(pcrc), "0x%04X", static_cast<unsigned>(read_le32(&hdr[16])));
-            std::snprintf(hcrc, sizeof(hcrc), "0x%04X", static_cast<unsigned>(read_le32(&hdr[4])));
-            std::cout << "{\n"
-                      << "  \"device\": \"" << json_escape(dev_info.path) << "\",\n"
-                      << "  \"model_id\": " << model_id << ",\n"
-                      << "  \"payload_bytes\": " << payload.size() << ",\n"
-                      << "  \"payload_crc16\": \"" << pcrc << "\",\n"
-                      << "  \"header_crc16\": \"" << hcrc << "\",\n"
-                      << "  \"packets_sent\": " << total << ",\n"
-                      << "  \"readback_header_hex\": \"" << hex_encode(hdr_rb.data(), 32) << "\",\n"
-                      << "  \"readback_final_hex\": \"" << hex_encode(fin_rb.data(), 8) << "\",\n"
-                      << "  \"readback_model_hex\": \"" << hex_encode(mod_rb.data(), 8) << "\"";
-
-            if (reboot_app) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                auto rdev = open_hid_rw(dev_info.path);
-                const auto rhdr = parse_cdboot_reply(cdboot_xfer(*rdev, make_packet(1, 5), timeout_ms), 1, 5);
-                const auto hc = verify_header(rhdr.data(), kHeaderSize);
-                if (!hc.valid) {
-                    throw ProtocolError("Refusing to reboot: flash header failed readback verification");
-                }
-                std::array<std::uint8_t, 65> tx{};
-                tx[0] = 0x00;
-                const auto rpkt = make_packet(3, 1);
-                std::memcpy(&tx[1], rpkt.data(), 64);
-                rdev->write(tx.data(), tx.size(), timeout_ms);
-                std::cout << ",\n  \"reboot_sent\": true\n";
-            } else {
-                std::cout << ",\n  \"reboot_sent\": false\n";
+            auto s = open_cdboot(device_path, timeout_ms);
+            if (!erase_stock && cdboot_has_stock_app(*s.dev, timeout_ms)) {
+                throw std::runtime_error(kEraseStockError);
             }
-            std::cout << "}\n";
+            // The header erase takes the model record with it, so read it first and write it back.
+            const auto model = choose_model_record(read_model_record(*s.dev, timeout_ms), requested_model);
+            write_firmware(s, file, model, hdr, default_final_record(), reboot_app, timeout_ms);
             return 0;
         }
 

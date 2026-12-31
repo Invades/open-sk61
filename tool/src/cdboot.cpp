@@ -161,6 +161,11 @@ HeaderCheck verify_header(const std::uint8_t* header, std::size_t len) {
     return res;
 }
 
+bool is_stock_header(const std::uint8_t* header, std::size_t len) {
+    // Word 2 is a build timestamp in stock images; the default template has a fixed value.
+    return verify_header(header, len).valid && read_le32(&header[8]) != read_le32(&default_header_template()[8]);
+}
+
 std::array<std::uint8_t, 64> make_packet(
     std::uint8_t cmd,
     std::uint8_t subcmd,

@@ -192,11 +192,16 @@ jobs:
 
           ## Quick Start
 
-          1. **Flash the firmware** (automatically enters bootloader mode, flashes, verifies, and reboots):
-             - **Windows:** `.\sk61-tool-windows-x64.exe flash sk61_via.bin`
-             - **Linux:** `chmod +x sk61-tool-linux-x64 && sudo ./sk61-tool-linux-x64 flash sk61_via.bin`
-             - **macOS:** `chmod +x sk61-tool-macos-universal && ./sk61-tool-macos-universal flash sk61_via.bin`
-          2. **Configure in VIA:**
+          The commands below are for Windows. On Linux use `sudo ./sk61-tool-linux-x64`, and on macOS use `./sk61-tool-macos-universal` (run `chmod +x` on the file first).
+
+          1. **Back up the stock firmware** if this is your first flash. You can't get it back otherwise:
+             - `.\sk61-tool-windows-x64.exe dump stock.bin`
+             - Unplug and replug the keyboard afterwards. Windows needs a [one-time driver step](https://github.com/__REPO__#backing-up-the-stock-firmware).
+          2. **Flash the firmware** (automatically enters bootloader mode, flashes, verifies, and reboots):
+             - **First time, from stock:** `.\sk61-tool-windows-x64.exe flash sk61_via.bin --erase-stock`
+             - **Updating open-sk61:** `.\sk61-tool-windows-x64.exe flash sk61_via.bin`
+             - **Going back to stock:** `.\sk61-tool-windows-x64.exe restore stock.bin`
+          3. **Configure in VIA:**
              - Open [usevia.app](https://usevia.app) in a Chromium-based browser.
              - Enable **Settings → Show Design tab**.
              - In **Design**, ensure **Use V2 definitions** is **OFF**, then load `sk61_wt59f164_via.json`.
@@ -204,7 +209,7 @@ jobs:
 
           > **Recovery:** Hold **Esc** while plugging in the keyboard to enter bootloader mode at any time (unplug and replug without holding **Esc** to exit).
           EOF
-          sed "s|__BASE_URL__|${BASE_URL}|g" release_notes.tmpl.md > release_notes.md
+          sed -e "s|__BASE_URL__|${BASE_URL}|g" -e "s|__REPO__|${GITHUB_REPOSITORY}|g" release_notes.tmpl.md > release_notes.md
           cat release_notes.md
 
       - name: Create or update GitHub Release
