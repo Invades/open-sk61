@@ -1,5 +1,5 @@
 set_project("open-sk61")
-set_version("1.0.0")
+set_version("1.1.0")
 set_languages("cxx20")
 
 add_rules("mode.debug", "mode.release")
