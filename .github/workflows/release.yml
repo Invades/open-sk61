@@ -198,9 +198,8 @@ jobs:
              - `.\sk61-tool-windows-x64.exe dump stock.bin`
              - Unplug and replug the keyboard afterwards. Windows needs a [one-time driver step](https://github.com/__REPO__#backing-up-the-stock-firmware).
           2. **Flash the firmware** (automatically enters bootloader mode, flashes, verifies, and reboots):
-             - **First time, from stock:** `.\sk61-tool-windows-x64.exe flash sk61_via.bin --erase-stock`
-             - **Updating open-sk61:** `.\sk61-tool-windows-x64.exe flash sk61_via.bin`
-             - **Going back to stock:** `.\sk61-tool-windows-x64.exe restore stock.bin`
+             - `.\sk61-tool-windows-x64.exe flash sk61_via.bin`
+             - To go back to stock later: `.\sk61-tool-windows-x64.exe restore stock.bin`
           3. **Configure in VIA:**
              - Open [usevia.app](https://usevia.app) in a Chromium-based browser.
              - Enable **Settings → Show Design tab**.

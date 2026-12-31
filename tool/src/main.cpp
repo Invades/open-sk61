@@ -327,9 +327,18 @@ void write_firmware(
     std::cout << ",\n  \"reboot_sent\": " << (reboot_app ? "true" : "false") << "\n}\n";
 }
 
-constexpr const char* kEraseStockError =
-    "This keyboard still has its stock firmware, and flashing erases it for good. Back it up first with "
-    "\"sk61-tool dump stock.bin\", then flash again with --erase-stock";
+// Anything but an explicit yes (including closed stdin) cancels.
+void confirm_erase_stock() {
+    std::cerr << "This keyboard still has its stock firmware, and flashing erases it for good.\n"
+                 "To be able to go back, first make a backup with: sk61-tool dump stock.bin\n"
+                 "Erase the stock firmware and continue? [y/N] " << std::flush;
+    std::string answer;
+    std::getline(std::cin, answer);
+    answer = to_lower(answer);
+    if (answer != "y" && answer != "yes") {
+        throw std::runtime_error("Cancelled. Nothing was changed");
+    }
+}
 
 constexpr const char* kNoDriverError =
     "The keyboard is in ISP mode, but Windows has no driver for it. In Device Manager, right-click the new "
@@ -407,7 +416,7 @@ void print_usage() {
         << "  sk61-tool info [--timeout-ms <ms>]\n"
         << "  sk61-tool bootloader [--timeout-ms <ms>]\n"
         << "  sk61-tool dump <stock.bin> [--timeout-ms <ms>]\n"
-        << "  sk61-tool flash <sk61_via.bin> [--erase-stock] [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n"
+        << "  sk61-tool flash <sk61_via.bin> [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n"
         << "  sk61-tool restore <stock.bin> [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n";
 }
 
@@ -500,13 +509,11 @@ int main(int argc, char** argv) {
             const std::string bin_path = argv[2];
             std::string device_path;
             std::optional<std::uint32_t> requested_model;
-            bool erase_stock = false;
             bool reboot_app = true;
             std::uint32_t timeout_ms = 4000;
             for (int i = 3; i < argc; ++i) {
                 const std::string a = argv[i];
                 if (a == "--no-reboot") reboot_app = false;
-                else if (a == "--erase-stock" && !restore) erase_stock = true;
                 else if (a == "--device" && i + 1 < argc) device_path = argv[++i];
                 else if (a == "--model-id" && i + 1 < argc) requested_model = parse_model_id(argv[++i]);
                 else if (a == "--timeout-ms" && i + 1 < argc) timeout_ms = static_cast<std::uint32_t>(std::stoul(argv[++i]));
@@ -530,13 +537,11 @@ int main(int argc, char** argv) {
             }
 
             const auto hdr = build_header(file);
-            if (!erase_stock && find_command_interface(kCdbootVid, kStockAppPid)) {
-                throw std::runtime_error(kEraseStockError);
-            }
+            // Ask before leaving the stock firmware, so cancelling needs no replug.
+            const bool confirmed = device_path.empty() && find_command_interface(kCdbootVid, kStockAppPid).has_value();
+            if (confirmed) confirm_erase_stock();
             auto s = open_cdboot(device_path, timeout_ms);
-            if (!erase_stock && cdboot_has_stock_app(*s.dev, timeout_ms)) {
-                throw std::runtime_error(kEraseStockError);
-            }
+            if (!confirmed && cdboot_has_stock_app(*s.dev, timeout_ms)) confirm_erase_stock();
             // The header erase takes the model record with it, so read it first and write it back.
             const auto model = choose_model_record(read_model_record(*s.dev, timeout_ms), requested_model);
             write_firmware(s, file, model, hdr, default_final_record(), reboot_app, timeout_ms);
