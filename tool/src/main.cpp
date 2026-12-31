@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -123,6 +124,33 @@ std::array<std::uint8_t, 64> cdboot_xfer(HidDevice& dev, const std::array<std::u
     return out;
 }
 
+// Empty if CDBoot has no valid record; transport errors still throw.
+std::optional<ModelRecord> read_model_record(HidDevice& dev, std::uint32_t timeout_ms) {
+    try {
+        const auto reply = parse_cdboot_reply(cdboot_xfer(dev, make_packet(1, 8), timeout_ms), 1, 8);
+        ModelRecord rec{};
+        std::memcpy(rec.data(), reply.data(), rec.size());
+        if (model_record_valid(rec)) return rec;
+    } catch (const RejectedError&) {
+        // Treated the same as a blank record
+    }
+    return std::nullopt;
+}
+
+std::uint32_t parse_model_id(const std::string& s) {
+    const bool hex = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    const std::string digits = hex ? s.substr(2) : s;
+    const bool ok = !digits.empty() && digits.size() <= 10 &&
+                    std::all_of(digits.begin(), digits.end(), [hex](unsigned char c) {
+                        return hex ? std::isxdigit(c) != 0 : std::isdigit(c) != 0;
+                    });
+    const unsigned long long id = ok ? std::stoull(digits, nullptr, hex ? 16 : 10) : 0;
+    if (id == 0 || id >= 0xFFFFFFFFull) {
+        throw std::runtime_error("Invalid --model-id: " + s);
+    }
+    return static_cast<std::uint32_t>(id);
+}
+
 bool has_cdboot_device() {
     for (const auto& d : enumerate_hid(kCdbootVid, kCdbootPid)) {
         if (d.inspection_error.empty() && d.usage_page >= 0xFF00 && d.input_length == 65) {
@@ -174,7 +202,7 @@ void print_usage() {
         << "  sk61-tool list\n"
         << "  sk61-tool info [--timeout-ms <ms>]\n"
         << "  sk61-tool bootloader [--timeout-ms <ms>]\n"
-        << "  sk61-tool flash <sk61_via.bin> [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n";
+        << "  sk61-tool flash <sk61_via.bin> [--model-id <id>] [--no-reboot] [--device <path>] [--timeout-ms <ms>]\n";
 }
 
 }  // namespace
@@ -233,19 +261,20 @@ int main(int argc, char** argv) {
             if (argc < 3) throw std::runtime_error("flash requires <sk61_via.bin>");
             const std::string bin_path = argv[2];
             std::string device_path;
+            std::optional<std::uint32_t> requested_model;
             bool reboot_app = true;
             std::uint32_t timeout_ms = 4000;
             for (int i = 3; i < argc; ++i) {
                 const std::string a = argv[i];
                 if (a == "--no-reboot") reboot_app = false;
                 else if (a == "--device" && i + 1 < argc) device_path = argv[++i];
+                else if (a == "--model-id" && i + 1 < argc) requested_model = parse_model_id(argv[++i]);
                 else if (a == "--timeout-ms" && i + 1 < argc) timeout_ms = static_cast<std::uint32_t>(std::stoul(argv[++i]));
                 else throw std::runtime_error("Unknown option: " + a);
             }
 
             const auto payload = read_file_bytes(bin_path);
             const auto hdr = build_header(payload);
-            const auto packets = build_update_sequence(payload, &hdr);
 
             if (device_path.empty()) {
                 ensure_cdboot_ready(timeout_ms);
@@ -257,6 +286,12 @@ int main(int argc, char** argv) {
             if (attrs.vid != kCdbootVid || attrs.pid != kCdbootPid || attrs.input_length != 65 || attrs.output_length != 65) {
                 throw ProtocolError("Opened handle does not match CDBoot (1EA7:0905) 65-byte vendor HID");
             }
+
+            // The header erase may take the model record with it, so read it first and write it back.
+            const auto model = choose_model_record(read_model_record(*dev, timeout_ms), requested_model);
+            const std::uint32_t model_id = read_le32(model.data());
+            std::cerr << "Model ID: " << model_id << " (keep this in case flashing is interrupted)\n";
+            const auto packets = build_update_sequence(payload, model, &hdr);
 
             const std::size_t total = packets.size();
             for (std::size_t i = 0; i < total; ++i) {
@@ -271,12 +306,16 @@ int main(int argc, char** argv) {
             const auto fin_rb = parse_cdboot_reply(cdboot_xfer(*dev, make_packet(1, 6), timeout_ms), 1, 6);
             const auto mod_rb = parse_cdboot_reply(cdboot_xfer(*dev, make_packet(1, 8), timeout_ms), 1, 8);
             dev.reset();
+            if (!std::equal(model.begin(), model.end(), mod_rb.begin())) {
+                throw ProtocolError("Model record readback mismatch: expected model ID " + std::to_string(model_id));
+            }
 
             char pcrc[16], hcrc[16];
             std::snprintf(pcrc, sizeof(pcrc), "0x%04X", static_cast<unsigned>(read_le32(&hdr[16])));
             std::snprintf(hcrc, sizeof(hcrc), "0x%04X", static_cast<unsigned>(read_le32(&hdr[4])));
             std::cout << "{\n"
                       << "  \"device\": \"" << json_escape(dev_info.path) << "\",\n"
+                      << "  \"model_id\": " << model_id << ",\n"
                       << "  \"payload_bytes\": " << payload.size() << ",\n"
                       << "  \"payload_crc16\": \"" << pcrc << "\",\n"
                       << "  \"header_crc16\": \"" << hcrc << "\",\n"

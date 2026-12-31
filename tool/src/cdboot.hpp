@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,6 +19,10 @@ inline constexpr std::size_t kMaxAppSize  = kAppLimit - kAppEntry;  // 53,760 by
 inline constexpr std::uint32_t kAppMagic  = 0x42497631u;            // "1vIB" LE
 inline constexpr std::size_t kChunkMax    = 56;
 
+// The only board this firmware is written for: "SK61 RGB", stock firmware ID 0x90219022.
+// Other SK61 variants share the MCU and name but have a different model ID.
+inline constexpr std::uint32_t kSupportedModelId = 656801884u;
+
 inline constexpr std::uint16_t kCdbootVid   = 0x1EA7;
 inline constexpr std::uint16_t kCdbootPid   = 0x0905;
 inline constexpr std::uint16_t kStockAppPid = 0x0907;
@@ -28,6 +33,15 @@ class ProtocolError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+// CDBoot answered with a well-formed reply whose status is not "OK".
+class RejectedError : public ProtocolError {
+public:
+    using ProtocolError::ProtocolError;
+};
+
+// Model ID (LE32), FF FF, CRC-16 of the first 6 bytes.
+using ModelRecord = std::array<std::uint8_t, kModelSize>;
 
 struct HeaderCheck {
     bool valid = false;
@@ -52,7 +66,16 @@ std::string hex_encode(const std::uint8_t* data, std::size_t len);
 
 std::array<std::uint8_t, kHeaderSize> default_header_template();
 std::array<std::uint8_t, kFinalSize> default_final_record();
-std::array<std::uint8_t, kModelSize> default_model_record();
+
+ModelRecord make_model_record(std::uint32_t model_id);
+bool model_record_valid(const ModelRecord& record);
+
+// Picks the record to write back after the header erase. A valid stored record is
+// always kept as is; `requested` only confirms an unsupported ID or replaces a
+// missing record. Throws if the flash must not proceed.
+ModelRecord choose_model_record(
+    const std::optional<ModelRecord>& stored,
+    std::optional<std::uint32_t> requested);
 
 std::array<std::uint8_t, kHeaderSize> build_header(
     const std::vector<std::uint8_t>& payload,
@@ -77,8 +100,8 @@ std::array<std::uint8_t, 56> parse_cdboot_reply(
 
 std::vector<NamedPacket> build_update_sequence(
     const std::vector<std::uint8_t>& payload,
+    const ModelRecord& model_record,
     const std::array<std::uint8_t, kHeaderSize>* header_override = nullptr,
-    const std::array<std::uint8_t, kFinalSize>& final_record = default_final_record(),
-    const std::array<std::uint8_t, kModelSize>& model_record = default_model_record());
+    const std::array<std::uint8_t, kFinalSize>& final_record = default_final_record());
 
 }  // namespace sk61

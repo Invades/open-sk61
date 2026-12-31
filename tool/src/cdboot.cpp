@@ -68,6 +68,8 @@ std::array<std::uint8_t, kHeaderSize> default_header_template() {
     };
 }
 
+// Unix timestamp (2020-09-06), FF FF, CRC-16 of the first 6 bytes, FF padding.
+// Nothing board-specific, so the existing record does not need preserving.
 std::array<std::uint8_t, kFinalSize> default_final_record() {
     std::array<std::uint8_t, kFinalSize> rec{};
     rec.fill(0xFFu);
@@ -76,8 +78,44 @@ std::array<std::uint8_t, kFinalSize> default_final_record() {
     return rec;
 }
 
-std::array<std::uint8_t, kModelSize> default_model_record() {
-    return {0x5c, 0x00, 0x26, 0x27, 0xff, 0xff, 0xe9, 0x7b};
+ModelRecord make_model_record(std::uint32_t model_id) {
+    ModelRecord rec{};
+    write_le32(&rec[0], model_id);
+    write_le16(&rec[4], 0xFFFFu);
+    write_le16(&rec[6], crc16(rec.data(), 6));
+    return rec;
+}
+
+bool model_record_valid(const ModelRecord& record) {
+    const std::uint32_t id = read_le32(record.data());
+    return id != 0u && id != 0xFFFFFFFFu && crc16(record.data(), 6) == read_le16(&record[6]);
+}
+
+ModelRecord choose_model_record(
+    const std::optional<ModelRecord>& stored,
+    std::optional<std::uint32_t> requested) {
+    if (!stored) {
+        if (!requested) {
+            throw ProtocolError(
+                "Keyboard has no valid model ID (possibly an interrupted flash). Nothing was written. "
+                "Pass its original ID with --model-id <id>");
+        }
+        return make_model_record(*requested);
+    }
+
+    const std::uint32_t id = read_le32(stored->data());
+    if (requested && *requested != id) {
+        throw ProtocolError(
+            "--model-id " + std::to_string(*requested) + " does not match the keyboard's model ID " +
+            std::to_string(id) + ". Nothing was written; unplug and replug to leave the bootloader");
+    }
+    if (!requested && id != kSupportedModelId) {
+        throw ProtocolError(
+            "Unsupported model ID " + std::to_string(id) + " (expected " + std::to_string(kSupportedModelId) +
+            "): the board may be wired differently. Nothing was written; unplug and replug to leave the "
+            "bootloader. To flash anyway at your own risk, pass --model-id " + std::to_string(id));
+    }
+    return *stored;
 }
 
 std::array<std::uint8_t, kHeaderSize> build_header(
@@ -168,7 +206,7 @@ std::array<std::uint8_t, 56> parse_cdboot_reply(
         std::snprintf(buf, sizeof(buf),
                       "CDBoot rejected (0x%02x, 0x%02x) with status=%u",
                       cmd, subcmd, pkt[2]);
-        throw ProtocolError(buf);
+        throw RejectedError(buf);
     }
     std::array<std::uint8_t, 56> out{};
     std::memcpy(out.data(), &pkt[8], out.size());
@@ -177,16 +215,16 @@ std::array<std::uint8_t, 56> parse_cdboot_reply(
 
 std::vector<NamedPacket> build_update_sequence(
     const std::vector<std::uint8_t>& payload,
+    const ModelRecord& model_record,
     const std::array<std::uint8_t, kHeaderSize>* header_override,
-    const std::array<std::uint8_t, kFinalSize>& final_record,
-    const std::array<std::uint8_t, kModelSize>& model_record) {
+    const std::array<std::uint8_t, kFinalSize>& final_record) {
     const auto hdr = header_override ? *header_override : build_header(payload);
     const auto hc = verify_header(hdr.data(), hdr.size());
     if (!hc.valid || hc.payload_len != payload.size() || hc.payload_crc != crc16(payload)) {
         throw ProtocolError("Header does not match payload");
     }
-    if (crc16(model_record.data(), 6) != read_le16(&model_record[6])) {
-        throw ProtocolError("Model record CRC invalid");
+    if (!model_record_valid(model_record)) {
+        throw ProtocolError("Model record invalid");
     }
 
     std::vector<std::uint8_t> padded = payload;

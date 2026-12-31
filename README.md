@@ -60,6 +60,8 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 
 On Linux, run as root (e.g. with `sudo`).
 
+`flash` keeps the keyboard's model ID and refuses any model other than `656801884`, since other SK61 variants may be wired differently. To flash one anyway at your own risk, or to restore the ID after an interrupted flash, pass the keyboard's own ID with `--model-id <id>`.
+
 ## Building from Source
 
 ### 1. Firmware (NDS32)
