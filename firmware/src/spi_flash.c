@@ -9,6 +9,11 @@
  *   SPI1 = 0x0020_4800, CR1 = 0xA3, CR2 = 0x00C0_0000
  */
 
+/* Upper bound on a single erase/program busy wait. Must stay well below the
+ * ~8.1 s WDT window: the wait kicks the WDT once, not per poll, so a dead
+ * Timer0 tick still resets to CDBoot. */
+#define SPI_FLASH_BUSY_TIMEOUT_MS 1000UL
+
 static inline void cs_low(void)  { GPIOD->BR = (1UL << 2); }
 static inline void cs_high(void) { GPIOD->BS = (1UL << 2); }
 
@@ -57,15 +62,17 @@ void spi_flash_read(uint32_t addr, uint8_t *buf, uint32_t len) {
     cs_high();
 }
 
-static void spi_flash_wait_ready(void) {
-    uint8_t status;
-    do {
+static bool spi_flash_wait_ready(void) {
+    uint32_t start_ms = timer_read_ms();
+    wdt_kick();
+    for (;;) {
         cs_low();
         spi1_tx_byte(0x05); /* RDSR */
-        status = spi1_rx_byte();
+        uint8_t status = spi1_rx_byte();
         cs_high();
-        wdt_kick();
-    } while (status & 0x01U);
+        if (!(status & 0x01U)) return true;
+        if ((uint32_t)(timer_read_ms() - start_ms) >= SPI_FLASH_BUSY_TIMEOUT_MS) return false;
+    }
 }
 
 static void spi_flash_write_enable(void) {
@@ -74,8 +81,8 @@ static void spi_flash_write_enable(void) {
     cs_high();
 }
 
-void spi_flash_erase_4k(uint32_t addr) {
-    spi_flash_wait_ready();
+bool spi_flash_erase_4k(uint32_t addr) {
+    if (!spi_flash_wait_ready()) return false;
     spi_flash_write_enable();
     cs_low();
     spi1_tx_byte(0x20); /* 4 KiB sector erase */
@@ -83,12 +90,12 @@ void spi_flash_erase_4k(uint32_t addr) {
     spi1_tx_byte((uint8_t)((addr >> 8)  & 0xFF));
     spi1_tx_byte((uint8_t)(addr & 0xFF));
     cs_high();
-    spi_flash_wait_ready();
+    return spi_flash_wait_ready();
 }
 
-void spi_flash_program_page(uint32_t addr, const uint8_t *buf, uint32_t len) {
-    if (len == 0 || len > 256) return;
-    spi_flash_wait_ready();
+bool spi_flash_program_page(uint32_t addr, const uint8_t *buf, uint32_t len) {
+    if (len == 0 || len > 256) return false;
+    if (!spi_flash_wait_ready()) return false;
     spi_flash_write_enable();
     cs_low();
     spi1_tx_byte(0x02); /* Page program */
@@ -99,5 +106,5 @@ void spi_flash_program_page(uint32_t addr, const uint8_t *buf, uint32_t len) {
         spi1_tx_byte(buf[i]);
     }
     cs_high();
-    spi_flash_wait_ready();
+    return spi_flash_wait_ready();
 }

@@ -69,13 +69,15 @@ void storage_save_now(void) {
     g_nv_scratch.crc16 = 0;
     g_nv_scratch.crc16 = calc_crc16((const uint8_t *)&g_nv_scratch, sizeof(g_nv_scratch));
 
-    spi_flash_erase_4k(STORAGE_SPI1_ADDR);
+    /* On a flash timeout, abandon this save: settings stay live in RAM and the
+     * next change retries. Re-marking dirty would stall the main loop repeatedly. */
+    if (!spi_flash_erase_4k(STORAGE_SPI1_ADDR)) return;
     const uint8_t *p = (const uint8_t *)&g_nv_scratch;
     uint32_t rem = sizeof(g_nv_scratch);
     uint32_t addr = STORAGE_SPI1_ADDR;
     while (rem > 0) {
         uint32_t n = (rem > 256UL) ? 256UL : rem;
-        spi_flash_program_page(addr, p, n);
+        if (!spi_flash_program_page(addr, p, n)) return;
         addr += n;
         p    += n;
         rem  -= n;
