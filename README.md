@@ -34,6 +34,8 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 | External Flash | SPI1 NOR flash (`U3`) |
 | USB IDs | `1209:6159` (`SKYLOONG` / `SK61 Open VIA FW`) |
 
+**Only optical-switch boards are supported.** Mechanical SK61/GK61 boards scan their keys differently and won't work.
+
 ## Using with VIA
 
 1. Download `sk61_via.bin`, `sk61_wt59f164_via.json`, and `sk61-tool` for your respective platform from [Releases](../../releases) (or build from source).
