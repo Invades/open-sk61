@@ -1,6 +1,7 @@
 #include "wt59f164.h"
 #include "rgb.h"
 #include "usb.h"
+#include "board.h"
 
 /* 3x daisy-chained SM16159S LED drivers (U4, U5, U6):
  *   SDI  = GPIOB12 (open-drain)
@@ -9,9 +10,9 @@
  *   SDO  = GPIOB15 (input pull-up, readback echoes 0x0030)
  *   GCLK = GPIOB6  (Timer2 hardware clock output)
  *   PWR  = GPIOB8  (push-pull, HIGH = LED rail enabled)
- *   5 active-LOW open-drain row MOSFETs: C3, A1, A2, B2, B10.
+ *   5 active-LOW open-drain row MOSFETs (board_t.led_rows).
  *
- * PCB LED-to-chip channel mapping:
+ * PCB LED-to-chip channel mapping (boards without led_chip_per_color):
  *   Each row has 16 LED slots (0..15) x 3 colors (R, G, B) = 48 channels:
  *     - Slot 0:      U4=LED0.R, U5=LED0.G, U6=LED0.B  (shifted first!)
  *     - Slots 1..15: U4 drives LEDs 1..5 (R/G/B),
@@ -27,14 +28,6 @@
 #define PIN_SDO     (1UL << 15)
 #define PIN_GCLK    (1UL << 6)
 #define PIN_PWR     (1UL << 8)
-
-static const gpio_pin_t g_rgb_rows[MATRIX_ROWS] = {
-    { GPIOC, 1UL << 3  }, /* Row 0 */
-    { GPIOA, 1UL << 1  }, /* Row 1 */
-    { GPIOA, 1UL << 2  }, /* Row 2 */
-    { GPIOB, 1UL << 2  }, /* Row 3 */
-    { GPIOB, 1UL << 10 }, /* Row 4 */
-};
 
 /* Active framebuffer rendered by rgb_task() and shifted by Timer1 ISR:
  * g_fb[row][col][0..2] = { R, G, B } (0..255) */
@@ -168,6 +161,17 @@ static void sm_shift_row(const uint16_t buf[48]) {
     }
 }
 
+/* led_chip_per_color boards: U6=B, U5=G, U4=R, output 15 first. Output n lights the key in
+ * electrical column n, whose color is at LED slot (VIA column + 1). Slot 0 is always dark. */
+static void sm_shift_row_per_color(const uint16_t buf[48], const uint8_t keys[MATRIX_COLS]) {
+    le_lo();
+    for (int out = 15; out >= 0; out--) {
+        uint8_t key = (out < MATRIX_COLS) ? keys[out] : NO_KEY;
+        const uint16_t *led = &buf[(key != NO_KEY) ? 3 * (key + 1) : 0];
+        sm_shift_triple(led[2], led[1], led[0]);
+    }
+}
+
 void rgb_reset_defaults(void) {
     g_cfg.mode       = RGB_EFFECT_OFF;
     g_cfg.brightness = 140;
@@ -193,7 +197,7 @@ void rgb_init(void) {
 
     /* 3. Five active-LOW row MOSFETs initialized OFF (HIGH) */
     for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
-        gpio_config_output_od(g_rgb_rows[r].port, g_rgb_rows[r].mask, true);
+        gpio_config_output_od(g_board->led_rows[r].port, g_board->led_rows[r].mask, true);
     }
 
     /* 4. Timer2 GCLK output on GPIOB6 */
@@ -372,15 +376,19 @@ void rgb_timer1_irq(void) {
         buf[1 * 3 + 2] = (uint16_t)cb * cscale;
     }
 
-    sm_shift_row(buf);
+    if (g_board->led_chip_per_color) {
+        sm_shift_row_per_color(buf, g_board->keys[next]);
+    } else {
+        sm_shift_row(buf);
+    }
     /* Turn OFF previous row (HIGH), brief blank, 3-DCLK VSYNC, turn ON next row (LOW)
      * ONLY when at least one LED on this row is lit (prevents shorted column sinks
      * from glowing on dark rows!). */
-    g_rgb_rows[prev].port->BS = g_rgb_rows[prev].mask;
+    g_board->led_rows[prev].port->BS = g_board->led_rows[prev].mask;
     for (volatile int d = 0; d < 16; d++) { }
     sm_pulse_le(3);
     if (row_nonzero || caps_override) {
-        g_rgb_rows[next].port->BR = g_rgb_rows[next].mask;
+        g_board->led_rows[next].port->BR = g_board->led_rows[next].mask;
     }
 
     TIMER1->CTL = (1UL << 0);

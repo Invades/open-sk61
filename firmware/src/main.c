@@ -1,5 +1,6 @@
 #include "wt59f164.h"
 #include "matrix.h"
+#include "board.h"
 #include "usb.h"
 #include "keymap.h"
 #include "macro.h"
@@ -46,8 +47,9 @@ int main(void) {
     timer0_init();
     irq_enable();
 
-    /* 4. OPTICAL BOOTMAGIC: If Esc (Col 0 = B7, Row 0 = A7) is held on plug-in,
+    /* 4. Select the board wiring, then OPTICAL BOOTMAGIC: If Esc is held on plug-in,
      *    immediately jump back into factory CDBoot (1EA7:0905)! */
+    board_init();
     if (bootmagic_esc_held()) {
         reboot_to_cdboot();
     }

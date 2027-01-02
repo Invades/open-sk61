@@ -20,7 +20,7 @@ ASFLAGS := -march=v2 -mreduced-regs -mlittle-endian -g
 LDFLAGS := -T wt59f164.ld -nostdlib -nostartfiles -Wl,--gc-sections
 
 ASM_SRCS := src/start.S
-C_SRCS   := src/main.c src/clock_timer.c src/matrix.c src/usb_desc.c src/usb.c \
+C_SRCS   := src/main.c src/board.c src/clock_timer.c src/matrix.c src/usb_desc.c src/usb.c \
             src/keymap.c src/macro.c src/via.c src/spi_flash.c src/storage.c src/rgb.c
 
 OBJS := $(patsubst src/%.S,$(BUILD)/%.o,$(ASM_SRCS)) \

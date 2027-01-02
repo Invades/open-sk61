@@ -34,6 +34,14 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 | External Flash | SPI1 NOR flash (`U3`) |
 | USB IDs | `1209:6159` (`SKYLOONG` / `SK61 Open VIA FW`) |
 
+| Model ID | Sold as | Status |
+| --- | --- | --- |
+| `656801884` | SKYLOONG SK61 RGB | Tested |
+| `656801878` | SK61 RGB, Asceny 60% | Tested by a user on a fork |
+| `655491117` | SK61 RGB, HK Gaming GK61 | Wiring taken from its stock firmware, not tested on a keyboard yet |
+
+The same `sk61_via.bin` works for all of them: it picks the wiring from the model ID. Run `sk61-tool list` to see yours. Some `655491117` boards have SM16136S LED drivers instead of SM16159S, and their lighting may not work correctly.
+
 **Only optical-switch boards are supported.** Mechanical SK61/GK61 boards scan their keys differently and won't work.
 
 ## Using with VIA
@@ -69,7 +77,7 @@ Open-source **VIA Protocol v12** firmware and C++20 flashing helper (`sk61-tool`
 
 On Linux, run as root (e.g. with `sudo`).
 
-`flash` keeps the keyboard's model ID and refuses any model other than `656801884` and `656801878`, since other SK61 variants may be wired differently. To flash one anyway at your own risk, or to restore the ID after an interrupted flash, pass the keyboard's own ID with `--model-id <id>`.
+`flash` keeps the keyboard's model ID and refuses any model not listed under [Hardware Support](#hardware-support), since other SK61 variants may be wired differently. To flash one anyway at your own risk, or to restore the ID after an interrupted flash, pass the keyboard's own ID with `--model-id <id>`.
 
 ### Backing up the stock firmware
 

@@ -2,6 +2,7 @@
 #include "usb.h"
 #include "keymap.h"
 #include "matrix.h"
+#include "board.h"
 #include "macro.h"
 #include "rgb.h"
 #include "storage.h"
@@ -33,8 +34,6 @@ enum {
 /* open-sk61 extension to GET_KEYBOARD_VALUE: the 8-byte model record that CDBoot keeps
  * in the app header page. */
 #define VIA_VALUE_MODEL_RECORD 0x80
-#define MODEL_RECORD_ADDR      0x2900UL
-#define MODEL_RECORD_SIZE      8U
 
 /* Custom VIA channels:
  *   Channel 3 (qmk_rgb_matrix): 1=brightness, 2=effect, 3=speed, 4=color(H,S), 5=caps_color(H,S)
